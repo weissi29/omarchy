@@ -25,6 +25,9 @@ Item {
   // Auto unless set to glassy or none, or turned on or off as the
   // backdrop it used to be.
   readonly property string background: dockConfig.background || (dockConfig.backdrop === false ? "none" : dockConfig.backdrop === true ? "glassy" : "auto")
+  // count shows the number an app reports, dot only that there is one, and none
+  // leaves the icons bare.
+  readonly property string badgeStyle: ["dot", "none"].indexOf(dockConfig.badges) >= 0 ? dockConfig.badges : "count"
   // Keep Hyprland's blur and titlebar buttons in sync with shell.json.
   readonly property string hyprlandDockStyle: visibility === "off" ? "off" : (background === "none" ? "clear" : "blurred")
   onHyprlandDockStyleChanged: Util.execDetached("omarchy-dock sync-glass")
@@ -209,7 +212,7 @@ Item {
       "--match=type='signal',interface='com.canonical.Unity.LauncherEntry',member='Update'",
       "--match=type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''"
     ]
-    running: root.visibility !== "off"
+    running: root.visibility !== "off" && root.badgeStyle !== "none"
     onRunningChanged: if (!running) root.badges = ({})
     stdout: SplitParser {
       onRead: function(line) { root.badges = DockModel.badgesAfter(root.badges, line) }

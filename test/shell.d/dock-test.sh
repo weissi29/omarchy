@@ -402,6 +402,18 @@ mv "$TMPDIR/good.json" "$home/.config/omarchy/shell.json"
 omarchy_dock background none >/dev/null
 pass "dock visibility is set and read through omarchy-dock"
 
+[[ $(omarchy_dock badges) == "count" ]] || fail "dock badges default to the count"
+omarchy_dock badges dot >/dev/null
+jq -e '.dock.badges == "dot"' "$home/.config/omarchy/shell.json" >/dev/null ||
+  fail "dock badges are saved" "$(cat "$home/.config/omarchy/shell.json")"
+[[ $(omarchy_dock badges) == "dot" ]] || fail "dock badges read back"
+if omarchy_dock badges loud 2>/dev/null; then
+  fail "dock badges reject anything but count, dot, and none"
+fi
+jq '.dock.badges = "off"' "$home/.config/omarchy/shell.json" >"$TMPDIR/shell.json" && mv "$TMPDIR/shell.json" "$home/.config/omarchy/shell.json"
+[[ $(omarchy_dock badges) == "count" ]] || fail "an unknown badges value reads as the count, as in the dock"
+pass "dock badges are set and read through omarchy-dock"
+
 : >"$home/reloads"
 omarchy_dock visibility hidden
 omarchy_dock visibility off
