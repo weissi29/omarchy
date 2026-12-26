@@ -111,6 +111,7 @@ Item {
       var entry = root.entryForAppId(toplevel.appId)
       windows.push({
         key: entry ? DockModel.standInKey(entry.id, entry.categories, pinned) : toplevel.appId,
+        entryId: entry ? entry.id : "",
         hasEntry: !!entry && !entry.noDisplay,
         workspaceId: workspace ? workspace.id : -1,
         minimized: minimized,
@@ -196,6 +197,27 @@ Item {
     function onActivePopoutChanged() {
       if (root.shell.bar.activePopout && Object.keys(root.launches).length > 0) root.launches = ({})
     }
+  }
+
+  property var badges: ({})
+
+  // Sleeps until an app updates its count or a program leaves the bus.
+  Process {
+    command: [
+      "setpriv", "--pdeathsig", "TERM",
+      "busctl", "--user", "--json=short", "monitor",
+      "--match=type='signal',interface='com.canonical.Unity.LauncherEntry',member='Update'",
+      "--match=type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''"
+    ]
+    running: root.visibility !== "off"
+    onRunningChanged: if (!running) root.badges = ({})
+    stdout: SplitParser {
+      onRead: function(line) { root.badges = DockModel.badgesAfter(root.badges, line) }
+    }
+  }
+
+  function badgeFor(item) {
+    return item ? DockModel.badgeCount(root.badges, item) : 0
   }
 
   function entryFor(item) {

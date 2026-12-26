@@ -822,6 +822,8 @@ PanelWindow {
       transformOrigin: window.popOrigin
 
       Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+
+      Badge { count: window.dock ? window.dock.badgeFor(appSlot.modelData) : 0 }
     }
 
     // With animations off it holds still rather than spinning through
@@ -888,6 +890,38 @@ PanelWindow {
       duration: Style.duration(250)
       easing.type: Easing.OutCubic
       onFinished: previous.source = ""
+    }
+  }
+
+  // An app's own count, such as unread mail, over the corner of its icon.
+  component Badge: Rectangle {
+    id: badge
+
+    property real count: 0
+    readonly property int ring: Math.max(1, Style.space(2))
+
+    visible: count > 0
+    anchors { top: parent.top; right: parent.right; margins: -Math.round(window.iconInset / 3) - ring }
+    height: Math.round(window.iconSize * 0.42) + ring * 2
+    width: Math.max(height, label.implicitWidth + Style.space(6) + ring * 2)
+    radius: Math.min(Style.cornerRadius, height / 2)
+    color: Commons.Color.background
+
+    Rectangle {
+      anchors { fill: parent; margins: badge.ring }
+      radius: Math.max(0, badge.radius - badge.ring)
+      color: Commons.Color.accent
+
+      Text {
+        id: label
+        anchors.centerIn: parent
+        text: DockModel.badgeLabel(badge.count, Commons.I18n.formatNumber)
+        textFormat: Text.PlainText
+        color: Commons.Color.background
+        font.family: Style.font.family
+        font.pixelSize: Math.round(window.iconSize * 0.27)
+        font.bold: true
+      }
     }
   }
 
