@@ -50,6 +50,20 @@ function candidates(row) {
   }
 }
 
+// Exact case-insensitive desktop entry Name= match, for apps like Claude or
+// Codex whose app name differs from their desktop file ID and StartupWMClass
+// (which DesktopEntries.heuristicLookup does not match).
+function entryByName(entries, name) {
+  var target = String(name || "").trim().toLowerCase()
+  if (!target || !entries) return null
+  for (var i = 0; i < entries.length; i++) {
+    var entry = entries[i]
+    if (entry && entry.icon && String(entry.name || "").trim().toLowerCase() === target)
+      return entry
+  }
+  return null
+}
+
 // Whether a sender's image may be a photo worth showing large: apps also send
 // their own icon by path, and an icon only gets blurry at the card's width.
 function mayBePhoto(source) {

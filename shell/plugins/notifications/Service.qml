@@ -159,15 +159,16 @@ Item {
 
   // ------------------------------------------------------------- lifetime
   readonly property int lowDuration: 5000
-  readonly property int normalDuration: 8000
+  readonly property int normalDuration: 16000
   readonly property int maxDuration: 30000
 
-  // Critical waits for you. Everything else gets at least its urgency's
-  // minimum, stretched up to 30s when the sender asks for longer.
-  function durationFor(urgency, requested) {
-    if (urgency === NotificationUrgency.Critical) return 0
-    var base = urgency === NotificationUrgency.Low ? lowDuration : normalDuration
-    return Math.min(maxDuration, Math.max(base, requested > 0 ? requested : 0))
+  // Critical and sticky wait for you. Low is brief only for Omarchy's own
+  // confirmations: other apps send news as low too, so theirs stay as long as
+  // normal. A sender can ask for longer, up to 30s.
+  function durationFor(row) {
+    if (row.sticky || row.urgency === NotificationUrgency.Critical) return 0
+    var brief = row.urgency === NotificationUrgency.Low && row.app === "omarchy-action"
+    return Math.min(maxDuration, Math.max(brief ? lowDuration : normalDuration, row.expireTimeout))
   }
 
   // ------------------------------------------------------------- state
@@ -445,36 +446,75 @@ Item {
     return true
   }
 
-  // Fed target sizes, never mid-animation ones, so layout moves on events.
-  function noteSize(key, w, h) {
-    var dw = Math.abs((widths[key] || 0) - w) >= 0.5
-    var dh = Math.abs((heights[key] || 0) - h) >= 0.5
-    if (!dw && !dh) return
-    // Measured while it is being inserted: the arrival's own move follows.
+  // Card sizes can change while placements or its inputs (toasts, expanded,
+  // sole, hovered) are notifying: a new front card shows its buttons, a sole
+  // card opens its body, or a single-line card expands for the close mark.
+  // Applying sizes synchronously there reads placements in snapshot() and
+  // bumps layoutRevision inside an active update (a binding loop). Defer
+  // non-arriving updates to the next tick, preserving keyboard dismissal jumps.
+  property var pendingSizes: ({})
+  property bool jumpedSinceMove: false
+
+  function queueSize(key, w, h, picture) {
     if (key === arriving) {
-      if (dw) widths[key] = w
-      if (dh) heights[key] = h
+      if (Math.abs((widths[key] || 0) - w) >= 0.5) widths[key] = w
+      if (Math.abs((heights[key] || 0) - h) >= 0.5) heights[key] = h
+      pictures[key] = picture
       return
     }
-    if (fresh[key] && !expanded && !sceneRun.running) {
-      if (dw) widths[key] = w
-      if (dh) heights[key] = h
+    pendingSizes[key] = { width: w, height: h, picture: picture }
+    Qt.callLater(flushSizes)
+  }
+
+  function flushSizes() {
+    var queued = pendingSizes, instant = jumpedSinceMove
+    pendingSizes = {}
+    var entries = []
+    for (var key in queued) {
+      if (!liveKeys[key]) continue
+      // A sender can revive a leaving card without changing its size again.
+      if (leaving[key]) pendingSizes[key] = queued[key]
+      else entries.push({ key: key, w: queued[key].width, h: queued[key].height, picture: queued[key].picture })
+    }
+    applySizes(entries, instant)
+    jumpedSinceMove = false
+  }
+
+  function applySizes(entries, instant) {
+    var updates = [], allFresh = true, checkKeyboard = false
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i], key = e.key
+      var dw = Math.abs((widths[key] || 0) - e.w) >= 0.5
+      var dh = Math.abs((heights[key] || 0) - e.h) >= 0.5
+      var dp = JSON.stringify(pictures[key]) !== JSON.stringify(e.picture)
+      // Only an open deck shows pictures, so only that one moves for a new one.
+      if (dp && !expanded) {
+        pictures[key] = e.picture
+        dp = false
+      }
+      if (!dw && !dh && !dp) continue
+      updates.push({ key: key, w: e.w, h: e.h, picture: e.picture, dw: dw, dh: dh, dp: dp })
+      if (!fresh[key]) allFresh = false
+      if (dh && key === keyboardKey) checkKeyboard = true
+    }
+    if (!updates.length) return
+    if (instant || (!expanded && !sceneRun.running && allFresh)) {
+      for (var j = 0; j < updates.length; j++) {
+        if (updates[j].dw) widths[updates[j].key] = updates[j].w
+        if (updates[j].dh) heights[updates[j].key] = updates[j].h
+        if (updates[j].dp) pictures[updates[j].key] = updates[j].picture
+      }
       land()
     } else {
       commit(function() {
-        if (dw) service.widths[key] = w
-        if (dh) service.heights[key] = h
+        for (var k = 0; k < updates.length; k++) {
+          if (updates[k].dw) service.widths[updates[k].key] = updates[k].w
+          if (updates[k].dh) service.heights[updates[k].key] = updates[k].h
+          if (updates[k].dp) service.pictures[updates[k].key] = updates[k].picture
+        }
       })
     }
-    if (dh && key === keyboardKey) keepSelectionInReach()
-  }
-
-  // Only an open deck shows pictures, so only that one moves for a new size.
-  function notePicture(key, picture) {
-    var old = pictures[key]
-    if (old && JSON.stringify(old) === JSON.stringify(picture)) return
-    if (expanded && key !== arriving) commit(function() { service.pictures[key] = picture })
-    else pictures[key] = picture
+    if (checkKeyboard) keepSelectionInReach()
   }
 
   // ------------------------------------------------------- the scene clock
@@ -546,6 +586,7 @@ Item {
     deckWas = deckNow
     was = snap
     sceneDuration = duration || arriveDuration
+    jumpedSinceMove = false
     layoutRevision += 1
     t = 0
     sceneRun.restart()
@@ -554,6 +595,7 @@ Item {
   // Keyboard dismissals skip the clock: everything jumps to its place.
   function land() {
     sceneRun.stop()
+    jumpedSinceMove = true
     jumping = true
     layoutRevision += 1
     t = 1
@@ -563,8 +605,12 @@ Item {
 
   // Cards come to rest when the clock finishes or a jump has been drawn.
   signal settled()
-  // A move started after the jump settles on its own finish instead.
-  function landed() { if (t >= 1) settled() }
+  // A move started after the jump settles on its own finish instead. Queued
+  // sizes flush here too so a jump with no pending sizes clears the flag.
+  function landed() {
+    flushSizes()
+    if (t >= 1) settled()
+  }
 
   readonly property var layout: { const _ = layoutRevision; return layoutWith(expanded, openDeck) }
 
@@ -643,6 +689,10 @@ Item {
   function handleNotification(notification) {
     // Replacements reuse the same slot, including before its first insertion.
     var known = keyForOriginal(notification.id)
+    if (Store.isOrphanedProgress(notification.hints, known)) {
+      notification.tracked = false
+      return
+    }
     var row = Store.snapshot(notification, known, NotificationUrgency)
     // So does an identical copy under a new id: it takes over the card it
     // repeats, and the copy it supersedes is closed at its sender.
@@ -659,7 +709,7 @@ Item {
     // Otherwise the object is destroyed when this handler returns.
     notification.tracked = true
 
-    row.duration = row.sticky ? 0 : durationFor(notification.urgency, row.expireTimeout)
+    row.duration = durationFor(row)
 
     var previous = refs[key]
     refs[key] = notification
@@ -682,7 +732,7 @@ Item {
     if (!reserveLive(key)) return
     row.key = key
     row.groupKey = Markup.regroup(row)
-    row.duration = durationFor(urgency, 0)
+    row.duration = durationFor(row)
     deliver(key, row)
   }
 
@@ -788,7 +838,10 @@ Item {
       if (at >= 0) {
         // A sender replacing a card on its way out gives it a fresh life:
         // it comes back, rather than leaving with the new words on it.
-        if (service.leaving[key]) service.unmarkLeaving(key)
+        if (service.leaving[key]) {
+          service.unmarkLeaving(key)
+          if (service.pendingSizes[key]) Qt.callLater(service.flushSizes)
+        }
         Store.applyTo(toasts, at, row)      // an update, in place
         service.retarget(snap, deckNow)
       } else {
@@ -799,8 +852,9 @@ Item {
         toasts.insert(0, row)
         service.arriving = ""
         // It drops in from just above where it lands, from under the bar for
-        // the top card, and fades in on the way.
-        var landing = service.layout.placements[key]
+        // the top card, and fades in on the way. Compute against current
+        // measured sizes in case layout evaluated before Component.onCompleted.
+        var landing = service.layoutWith(service.expanded, service.openDeck).placements[key]
         snap[key] = { y: (landing ? landing.y : 0) - service.travel,
                       scale: landing ? landing.scale : 1, opacity: 0,
                       height: landing ? landing.height : 0,
@@ -849,8 +903,8 @@ Item {
       }
       next[key] = reason || "dismissed"
       var ref = refs[key]
-      if (ref && ref.hints && ref.hints.resident === true) {
-        // Tell the sender now, before a countdown update can revive the departing card.
+      if (ref && ref.hints && (ref.hints.resident === true || Store.progressOf(ref.hints) >= 0)) {
+        // Tell the sender now, before a countdown or progress update can revive the departing card.
         liveKeys[key].row = null
         release(key, next[key])
       }
@@ -919,12 +973,15 @@ Item {
   }
 
   function finishClose(key, reason) {
-    unmarkLeaving(key)
     var at = rowIndexFor(key)
-    if (!liveKeys[key]) return
+    delete pendingSizes[key]
+    if (!liveKeys[key]) { unmarkLeaving(key); return }
+    // Remove the row before unmarking leaving so layout never briefly sees
+    // the closing card as live and front again.
+    if (at >= 0) toasts.remove(at)
+    unmarkLeaving(key)
     releaseLive(key)
     release(key, reason)
-    if (at >= 0) toasts.remove(at)
     delete heights[key]
     delete widths[key]
     delete pictures[key]
@@ -1066,7 +1123,12 @@ Item {
         // Copied: the row goes with its card, before the sender answers.
         var at = rowIndexFor(key)
         var row = at >= 0 ? toasts.get(at) : {}
-        raiseFor = { pid: Number(row.senderPid || 0), source: String(row.source || ""), app: String(row.app || "") }
+        raiseFor = {
+          pid: Number(row.senderPid || 0),
+          source: String(row.source || ""),
+          app: String(row.app || ""),
+          desktopEntry: row.desktopEntry || ""
+        }
         raiseUntil = Date.now() + 3000
         return true
       }
@@ -1086,8 +1148,12 @@ Item {
     if (Date.now() > raiseUntil || !raiseFor) return
     var want = "0x" + address
     var pid = raiseFor.pid
-    var own = windowsForSource(raiseFor.source).concat(windowsForSource(raiseFor.app))
-    if (pid) own = own.concat(openWindows().filter(function(w) { return w.pid === pid }))
+    var own = pid ? openWindows().filter(function(w) { return w.pid === pid }) : []
+    if (!own.length) {
+      own = windowsForSource(raiseFor.source).concat(windowsForSource(raiseFor.app))
+      if (raiseFor.desktopEntry)
+        own = own.concat(openWindows().filter(function(w) { return w.wmClass === raiseFor.desktopEntry }))
+    }
     for (var i = 0; i < own.length; i++) {
       if (own[i].address !== want) continue
       raiseUntil = 0
@@ -1656,6 +1722,14 @@ Item {
     // Put the last few back on screen.
     function showHistory(): string { service.replayHistory(); return "ok" }
 
+    // Two installs can have the same title while one waits for the other.
+    function dismissId(notificationId: int): string {
+      var key = service.keyForOriginal(notificationId)
+      if (!key) return "none"
+      service.closeToast(key, "dismissed")
+      return "ok"
+    }
+
     // Take cards off the screen by summary substring, used by the first-run
     // notifications once their action has been clicked.
     function dismiss(summary: string): string {
@@ -1696,10 +1770,13 @@ Item {
 
   // ------------------------------------------------------------- surface
   //
-  // One fixed-size layer per output, so the compositor never scales a stale
-  // buffer; the mask makes everything outside the deck click-through. It stays
-  // mapped while idle (remapping re-evaluates focus and drags a scrolling
-  // layout's viewport), except where it steps aside for a fullscreen window.
+  // Keep idle layers mapped at 1x1 so remapping never disturbs focus or a
+  // scrolling layout's viewport, while avoiding an empty full-height Glassy
+  // blur strip every frame (using 1x1 instead of BackgroundEffect.blurRegion
+  // keeps Hyprland layer rules such as a user's `blur = false` authoritative).
+  // While any toast is live (including dismissal), hold a constant width and
+  // full height so visible card buffers are never rescaled. An idle layer over
+  // a fullscreen window unmaps to allow direct scanout.
   Variants {
     id: surfaceVariants
     model: Quickshell.screens
@@ -1725,9 +1802,12 @@ Item {
       WlrLayershell.keyboardFocus: takesKeyboard ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
 
-      // Constant width and full height, so the buffer is allocated once.
-      anchors { top: true; bottom: true; right: true }
-      implicitWidth: clipper.width + Style.space(10)
+      // Collapse idle layers to 1x1 (fully transparent) so Glassy blur never
+      // processes an empty strip; hold constant width and full height while
+      // any toast remains in `toasts`, including during dismissal.
+      anchors { top: true; bottom: surface.hasSomethingToShow; right: true }
+      implicitWidth: surface.hasSomethingToShow ? clipper.width + Style.space(10) : 1
+      implicitHeight: surface.hasSomethingToShow ? 0 : 1
 
       mask: Region { item: surface.showingNotifications ? deck : null }
 
@@ -1869,22 +1949,18 @@ Item {
               drawnPicture: service.at(model.key, "picture")
               // A hidden output collapses child visibility; its measurements
               // must not overwrite the visible deck's sizes.
-              onTargetWidthChanged: if (surface.showingNotifications) service.noteSize(model.key, targetWidth, targetHeight)
-              onTargetHeightChanged: if (surface.showingNotifications) service.noteSize(model.key, targetWidth, targetHeight)
-              onPictureSizeChanged: if (surface.showingNotifications) service.notePicture(model.key, pictureSize)
-              Component.onCompleted: if (surface.showingNotifications) {
-                service.noteSize(model.key, targetWidth, targetHeight)
-                service.notePicture(model.key, pictureSize)
-              }
+              onTargetWidthChanged: if (surface.showingNotifications) service.queueSize(model.key, targetWidth, targetHeight, pictureSize)
+              onTargetHeightChanged: if (surface.showingNotifications) service.queueSize(model.key, targetWidth, targetHeight, pictureSize)
+              onPictureSizeChanged: if (surface.showingNotifications) service.queueSize(model.key, targetWidth, targetHeight, pictureSize)
+              Component.onCompleted: if (surface.showingNotifications) service.queueSize(model.key, targetWidth, targetHeight, pictureSize)
 
               // Re-report this display's clamped size when the deck moves here
               // (e.g. after unplugging a wider display).
               Connections {
                 target: surface
                 function onShowingNotificationsChanged() {
-                  if (!surface.showingNotifications) return
-                  service.noteSize(toastCard.model.key, toastCard.targetWidth, toastCard.targetHeight)
-                  service.notePicture(toastCard.model.key, toastCard.pictureSize)
+                  if (surface.showingNotifications)
+                    service.queueSize(toastCard.model.key, toastCard.targetWidth, toastCard.targetHeight, toastCard.pictureSize)
                 }
               }
 
