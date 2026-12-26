@@ -651,7 +651,8 @@ Item {
           property real ratio: 0
           readonly property string wanted: thumb.photo && !card.redacted && Icons.mayBePhoto(thumb.best) ? thumb.best : ""
           onWantedChanged: if (!wanted) ratio = 0
-          source: card.reloading ? "" : wanted
+          // Progress comes in many steps, and reloading for each would blink.
+          source: card.reloading && !card.inProgress ? "" : wanted
           onStatusChanged: {
             if (status === Image.Ready) ratio = implicitWidth >= smallest ? implicitHeight / implicitWidth : 0
             else if (status === Image.Error) ratio = 0
